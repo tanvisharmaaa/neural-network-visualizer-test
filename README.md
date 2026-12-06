@@ -1,4 +1,4 @@
-# Neural Network Visualizer
+# NeuroViz
 
 An interactive web application for visualizing neural network training with real-time animations of forward and backward propagation.
 
@@ -11,6 +11,12 @@ An interactive web application for visualizing neural network training with real
 - CSV and JSON dataset upload
 - Training metrics visualization
 - Adjustable animation speed and zoom
+- Epoch-by-epoch training and validation metrics with CSV export
+- Layer-by-layer replay of weights captured before and after training on an epoch
+
+## Follow a training replay
+
+Iris loads by default. Select **Start training** and follow the phase caption above the graph. The green pulses show a forward pass using the starting weights. During the backward replay, red pulses reveal the recorded end-of-epoch weights. Open **Weight changes** to inspect the before, after, and difference for each connection.
 
 ## Live Demo
 

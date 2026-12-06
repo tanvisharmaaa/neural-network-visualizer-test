@@ -40,8 +40,8 @@ const LossChart = ({
     );
   }
 
-  const metricLabel = problemType === "Regression" ? "MAE" : "Accuracy";
-  const valMetricLabel = problemType === "Regression" ? "RMSE" : "Val Accuracy";
+  const metricLabel = problemType === "Regression" ? "RMSE" : "Accuracy";
+  const valMetricLabel = problemType === "Regression" ? "Val RMSE" : "Val Accuracy";
 
   const data = {
     labels: lossHistory.map((_, i) => `${i + 1}`),
@@ -49,7 +49,7 @@ const LossChart = ({
       {
         label: "Loss",
         data: lossHistory.map((h) => h.loss),
-        borderColor: "#e74c3c",
+        borderColor: "#6749da",
         backgroundColor: "rgba(231, 76, 60, 0.2)",
         yAxisID: "y",
         fill: false,
@@ -58,7 +58,7 @@ const LossChart = ({
       {
         label: metricLabel,
         data: lossHistory.map((h) => h.metric || 0),
-        borderColor: "#2ecc71",
+        borderColor: "#178458",
         backgroundColor: "rgba(46, 204, 113, 0.2)",
         yAxisID: "y1",
         fill: false,
@@ -67,7 +67,7 @@ const LossChart = ({
       {
         label: "Validation Loss",
         data: lossHistory.map((h) => h.val_loss ?? null),
-        borderColor: "#f1c40f",
+        borderColor: "#db7333",
         backgroundColor: "rgba(241, 196, 15, 0.2)",
         yAxisID: "y",
         fill: false,
@@ -76,9 +76,9 @@ const LossChart = ({
       {
         label: valMetricLabel,
         data: lossHistory.map((h) => h.val_metric ?? null),
-        borderColor: "#9b59b6",
+        borderColor: "#3074cf",
         backgroundColor: "rgba(155, 89, 182, 0.2)",
-        yAxisID: problemType === "Regression" ? "y2" : "y1",
+        yAxisID: "y1",
         fill: false,
         tension: 0.4,
       },
@@ -113,17 +113,6 @@ const LossChart = ({
           drawOnChartArea: false,
         },
       },
-      ...(problemType === "Regression" && {
-        y2: {
-          position: "right" as const,
-          beginAtZero: true,
-          title: { display: false, text: valMetricLabel },
-          ticks: { font: { size: 8 } },
-          grid: {
-            drawOnChartArea: false,
-          },
-        },
-      }),
       x: {
         title: { display: true, text: "Epoch" },
         ticks: { font: { size: 8 } },
