@@ -23,6 +23,8 @@ interface Props {
   learningRate: number;
   setLearningRate: (rate: number) => void;
   hasDataset: boolean;
+  isBusy: boolean;
+  canPredict: boolean;
   epochs: number;
   setEpochs: (epochs: number) => void;
 }
@@ -78,6 +80,8 @@ const NetworkControls: React.FC<Props> = ({
   learningRate,
   setLearningRate,
   hasDataset,
+  isBusy,
+  canPredict,
   epochs,
   setEpochs,
 }) => {
@@ -134,8 +138,8 @@ const NetworkControls: React.FC<Props> = ({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-              gap: "24px 28px",
+              gridTemplateColumns: "minmax(0, 1fr)",
+              gap: "18px",
               alignItems: "start",
             }}
           >
@@ -144,14 +148,14 @@ const NetworkControls: React.FC<Props> = ({
               style={{
                 display: "flex",
                 flexDirection: "column",
-                gap: "15px",
+                gap: "12px",
                 minWidth: 0,
               }}
             >
               <div style={columnTitle}>Training</div>
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Input Neurons</label>
-                <input
+                <label htmlFor="input-neurons" style={labelBlock}>Input Neurons</label>
+                <input id="input-neurons"
                   type="number"
                   value={inputNeurons}
                   onChange={(e) => {
@@ -172,8 +176,8 @@ const NetworkControls: React.FC<Props> = ({
               </div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Output Neurons</label>
-                <input
+                <label htmlFor="output-neurons" style={labelBlock}>Output Neurons</label>
+                <input id="output-neurons" readOnly
                   type="number"
                   value={outputNeurons}
                   onChange={(e) => {
@@ -193,8 +197,9 @@ const NetworkControls: React.FC<Props> = ({
               </div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Learning Rate</label>
-                <input
+                <p className="field-hint">Learning rate controls how far Adam moves the weights at each update.</p>
+                <label htmlFor="learning-rate" style={labelBlock}>Learning Rate</label>
+                <input id="learning-rate" disabled={isBusy}
                   type="number"
                   step="0.01"
                   min="0.001"
@@ -217,8 +222,8 @@ const NetworkControls: React.FC<Props> = ({
               </div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Epochs</label>
-                <input
+                <label htmlFor="epochs" style={labelBlock}>Epochs</label>
+                <input id="epochs" disabled={isBusy}
                   type="number"
                   value={epochs}
                   min={1}
@@ -254,10 +259,10 @@ const NetworkControls: React.FC<Props> = ({
                     flexWrap: "wrap",
                   }}
                 >
-                  <button type="button" onClick={handleZoomIn}>
+                  <button type="button" onClick={handleZoomIn} aria-label="Zoom in">
                     +
                   </button>
-                  <button type="button" onClick={handleZoomOut}>
+                  <button type="button" onClick={handleZoomOut} aria-label="Zoom out">
                     -
                   </button>
                   <span style={{ fontSize: "14px", color: "#424242" }}>
@@ -267,7 +272,7 @@ const NetworkControls: React.FC<Props> = ({
               </div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Animation Speed</label>
+                <label htmlFor="animation-speed" style={labelBlock}>Animation Speed</label>
                 <div
                   style={{
                     display: "flex",
@@ -276,7 +281,7 @@ const NetworkControls: React.FC<Props> = ({
                     flexWrap: "wrap",
                   }}
                 >
-                  <input
+                  <input id="animation-speed"
                     type="range"
                     min="0.1"
                     max="5"
@@ -306,8 +311,8 @@ const NetworkControls: React.FC<Props> = ({
               <div style={columnTitle}>Network & view</div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Activation Function</label>
-                <select
+                <label htmlFor="activation-function" style={labelBlock}>Activation Function</label>
+                <select id="activation-function" disabled={isBusy}
                   value={activationFunction}
                   onChange={(e) => setActivationFunction(e.target.value)}
                   style={selectStyle}
@@ -319,8 +324,8 @@ const NetworkControls: React.FC<Props> = ({
               </div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Problem Type</label>
-                <select
+                <label htmlFor="problem-type" style={labelBlock}>Problem Type</label>
+                <select id="problem-type" disabled={isBusy}
                   value={problemType}
                   onChange={(e) => setProblemType(e.target.value)}
                   style={selectStyle}
@@ -343,6 +348,7 @@ const NetworkControls: React.FC<Props> = ({
                   {testInputs.map((val, idx) => (
                     <input
                       key={idx}
+                      aria-label={`Test input ${idx + 1}`}
                       type="number"
                       step="0.1"
                       value={val}
@@ -362,7 +368,7 @@ const NetworkControls: React.FC<Props> = ({
                       }}
                     />
                   ))}
-                  <button type="button" onClick={handlePredict}>
+                  <button type="button" onClick={handlePredict} disabled={isBusy || !canPredict}>
                     Predict
                   </button>
                 </div>
@@ -382,7 +388,7 @@ const NetworkControls: React.FC<Props> = ({
                   <label style={{ ...labelBlock, marginBottom: 0 }}>
                     Hidden Layers
                   </label>
-                  <button type="button" onClick={addLayer}>
+                  <button type="button" onClick={addLayer} disabled={isBusy}>
                     + Add Layer
                   </button>
                 </div>
@@ -400,10 +406,10 @@ const NetworkControls: React.FC<Props> = ({
                     <span style={{ fontSize: "14px", color: "#424242" }}>
                       Layer {idx + 1}: {neurons} neurons
                     </span>
-                    <button type="button" onClick={() => updateLayer(idx, -1)}>
+                    <button type="button" onClick={() => updateLayer(idx, -1)} aria-label={`Remove a neuron from layer ${idx + 1}`} disabled={isBusy}>
                       -
                     </button>
-                    <button type="button" onClick={() => updateLayer(idx, 1)}>
+                    <button type="button" onClick={() => updateLayer(idx, 1)} aria-label={`Add a neuron to layer ${idx + 1}`} disabled={isBusy}>
                       +
                     </button>
                   </div>
@@ -431,8 +437,8 @@ const NetworkControls: React.FC<Props> = ({
               </div>
 
               <div style={{ marginBottom: 0 }}>
-                <label style={labelBlock}>Line Thickness</label>
-                <select
+                <label htmlFor="line-thickness" style={labelBlock}>Line Thickness</label>
+                <select id="line-thickness"
                   value={lineThicknessMode}
                   onChange={(e) =>
                     setLineThicknessMode(e.target.value as "auto" | "fixed")

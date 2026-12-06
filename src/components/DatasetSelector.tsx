@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Papa from "papaparse";
 
 interface DatasetSelectorProps {
@@ -12,6 +12,7 @@ interface DatasetSelectorProps {
   onOutputNeuronsChange: (neurons: number) => void;
   onProblemTypeChange: (problemType: string) => void;
   problemType: string;
+  onLoadingChange: (loading: boolean) => void;
 }
 
 interface SampleDataset {
@@ -29,15 +30,18 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
   onOutputNeuronsChange,
   onProblemTypeChange,
   problemType,
+  onLoadingChange,
 }) => {
   const [selectedOption, setSelectedOption] = useState<"sample" | "upload">("sample");
-  const [selectedSample, setSelectedSample] = useState<string>("");
+  const [selectedSample, setSelectedSample] = useState<string>("Iris Dataset");
   const [isLoading, setIsLoading] = useState(false);
   const [labelColumn, setLabelColumn] = useState<string>("");
   const [outputColumns, setOutputColumns] = useState<string[]>([]);
   const [inputColumns, setInputColumns] = useState<string[]>([]);
   const [availableColumns, setAvailableColumns] = useState<string[]>([]);
   const [fileContent, setFileContent] = useState<string | null>(null);
+
+  useEffect(() => onLoadingChange(isLoading), [isLoading, onLoadingChange]);
 
   const sampleDatasets: SampleDataset[] = [
     {
@@ -78,6 +82,7 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
         onInputNeuronsChange(jsonData.inputs[0].length);
         onOutputNeuronsChange(jsonData.outputs[0].length);
         onProblemTypeChange(dataset.problemType);
+        setSelectedSample(dataset.name);
         onDatasetLoad({
           inputs: jsonData.inputs,
           outputs: jsonData.outputs,
@@ -186,6 +191,7 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
             if (inputs.length > 0 && outputs.length > 0) {
               onInputNeuronsChange(inputs[0].length);
               onProblemTypeChange(dataset.problemType);
+              setSelectedSample(dataset.name);
               onDatasetLoad({
                 inputs,
                 outputs,
@@ -214,10 +220,9 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
   };
 
   const handleSampleSelect = (datasetName: string) => {
-    setSelectedSample(datasetName);
     const dataset = sampleDatasets.find(d => d.name === datasetName);
     if (dataset) {
-      loadSampleDataset(dataset);
+      void loadSampleDataset(dataset);
     }
   };
 
@@ -492,6 +497,7 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
             featureIndex++;
           }
           
+          setSelectedSample("");
           onDatasetLoad({
             inputs,
             outputs,
@@ -517,6 +523,11 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
     const fileExtension = file.name.split(".").pop()?.toLowerCase();
     const reader = new FileReader();
 
+    setIsLoading(true);
+    reader.onerror = () => {
+      setIsLoading(false);
+      alert("Could not read the dataset file.");
+    };
     reader.onload = (event) => {
       try {
         if (fileExtension === "json") {
@@ -540,6 +551,7 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
             .fill(0)
             .map((_, i) => `Feature ${i + 1}`);
           
+          setSelectedSample("");
           onDatasetLoad({
             ...data,
             needsOutputNormalization: problemType === "Regression",
@@ -590,6 +602,8 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
         }
       } catch (error) {
         alert(`Error parsing dataset: ${error}`);
+      } finally {
+        setIsLoading(false);
       }
     };
 
@@ -633,8 +647,7 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
   };
 
   return (
-    <div style={{ marginBottom: "20px", padding: "20px", border: "1px solid #e0e0e0", borderRadius: "8px", backgroundColor: "#fafafa", fontFamily: "'Roboto', 'Helvetica Neue', Arial, sans-serif", boxShadow: "0 1px 3px rgba(0,0,0,0.1)" }}>
-      <h3 style={{ margin: "0 0 20px 0", color: "#212121", fontWeight: "500", fontSize: "20px", letterSpacing: "-0.02em" }}>Dataset Selection</h3>
+    <div className="dataset-selector">
       
       <div style={{ marginBottom: "15px" }}>
         <label style={{ display: "block", marginBottom: "12px", fontWeight: "500", fontSize: "14px", color: "#424242" }}>
@@ -672,6 +685,7 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
             Select Sample Dataset:
           </label>
           <select
+            aria-label="Sample dataset"
             value={selectedSample}
             onChange={(e) => handleSampleSelect(e.target.value)}
             disabled={isLoading}
@@ -689,22 +703,12 @@ const DatasetSelector: React.FC<DatasetSelectorProps> = ({
             <option value="">Choose a sample dataset...</option>
             {sampleDatasets.map((dataset) => (
               <option key={dataset.name} value={dataset.name}>
-                {dataset.name} - {dataset.description}
+                {dataset.name}
               </option>
             ))}
           </select>
           
-          {selectedSample && (
-            <div style={{ marginTop: "10px", padding: "10px", backgroundColor: "#e8f4fd", borderRadius: "4px" }}>
-              <strong>Selected:</strong> {selectedSample}
-              <br />
-              <strong>Type:</strong> {sampleDatasets.find(d => d.name === selectedSample)?.problemType}
-              <br />
-              <strong>Features:</strong> {sampleDatasets.find(d => d.name === selectedSample)?.inputColumns.join(", ")}
-              <br />
-              <strong>Target:</strong> {sampleDatasets.find(d => d.name === selectedSample)?.outputColumn}
-            </div>
-          )}
+          {selectedSample && <p className="field-hint">{sampleDatasets.find(d => d.name === selectedSample)?.description}</p>}
           
           {isLoading && (
             <div style={{ marginTop: "10px", color: "#666", fontStyle: "italic" }}>

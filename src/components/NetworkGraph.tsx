@@ -172,11 +172,11 @@ interface Props {
   const eqStartY = graphBottomY + 1;
   const eqLineGap = 12;
 
-  const totalMinY = Math.min(minY, footerY) - 3; 
+  const totalMinY = Math.min(minY, footerY) - 26;
   const equationsHeight = outputEquations.length > 0 
     ? eqStartY + (outputEquations.length - 1) * eqLineGap + eqFontSize 
     : graphBottomY; 
-  const totalMaxY = Math.max(maxY, equationsHeight) + 3;
+  const totalMaxY = Math.max(maxY, equationsHeight) + 26;
 
   const getBezierPoint = (
     t: number,
@@ -201,8 +201,10 @@ interface Props {
       width="100%"
       height="100%"
       viewBox={`${minX} ${totalMinY} ${svgWidth} ${totalMaxY - totalMinY}`}
-      style={{ backgroundColor: "#ffffff", display: "block", margin: "0 auto" }}
-      preserveAspectRatio="xMidYMin meet"
+      style={{ display: "block", margin: "0 auto" }}
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label="Network layers and connections"
     >
       <g transform={`translate(${centerX}, ${centerY}) scale(${zoomLevel}) translate(${-centerX}, ${-centerY})`}>
         {/* Edges */}
@@ -238,8 +240,8 @@ interface Props {
                   const isActive = !!pulse;
                   const strokeColor =
                     isActive && pulse?.direction === "backward"
-                      ? "#ff0000"
-                      : "#888888";
+                      ? "#dc594d"
+                      : "#899bb5";
                   const strokeWidth =
                     lineThicknessMode === "auto" && isTrained
                       ? 1 + Math.abs(weight || 0) * 2
@@ -305,10 +307,10 @@ interface Props {
 
           const strokeColor =
             layerIdx === 0
-              ? "#ADD8E6"
+              ? "#427be1"
               : layerIdx <= hiddenLayers.length
-              ? "#90EE90"
-              : "#FFA07A";
+              ? "#7956d8"
+              : "#dd8544";
 
 
           const style = {
@@ -424,7 +426,7 @@ interface Props {
             );
           if (!to) return null;
           const point = getBezierPoint(t, pulse.from, pulse.control, to);
-          const fillColor = pulse.direction === "forward" ? "green" : "red";
+          const fillColor = pulse.direction === "forward" ? "#158456" : "#dc594d";
           return (
             <circle
               key={i}

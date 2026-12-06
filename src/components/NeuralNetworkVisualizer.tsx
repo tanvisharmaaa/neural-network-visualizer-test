@@ -4,6 +4,20 @@ import NetworkControls from "./NetworkControls";
 import NetworkGraph from "./NetworkGraph";
 import LossChart from "./LossChart";
 import DatasetSelector from "./DatasetSelector";
+import WeightChanges, { type WeightSnapshot } from "./WeightChanges";
+import iris from "../datasets/iris.json";
+
+type PlaybackPhase = "idle" | "fit" | "forward" | "backward" | "complete" | "stopped";
+
+const playbackMessages: Record<PlaybackPhase, [string, string]> = {
+  idle: ["Ready to train", "Start training to follow a sample through the network, then see which weights changed."],
+  fit: ["Training the epoch", "The model processes training batches and records the weights before and after the epoch."],
+  forward: ["Forward pass", "Green pulses follow one sample from inputs to outputs using the weights from the start of the epoch."],
+  backward: ["Backward replay", "Red pulses move from output toward input. As they arrive, the table reveals the weights recorded at the end of the epoch."],
+  complete: ["Replay complete", "Use the layer selector to inspect the before and after values from the last epoch."],
+  stopped: ["Replay stopped", "You can inspect any weights revealed before playback stopped."],
+};
+
 interface DebugWeightsDisplayProps {
   debugWeights: string;
   trainingPhase: string;
@@ -86,9 +100,9 @@ const DebugWeightsDisplay: React.FC<DebugWeightsDisplayProps> = ({
   );
 };
 const NeuralNetworkVisualizer = React.memo(() => {
-  const [inputNeurons, setInputNeurons] = useState(3);
-  const [hiddenLayers, setHiddenLayers] = useState<number[]>([2]);
-  const [outputNeurons, setOutputNeurons] = useState(1);
+  const [inputNeurons, setInputNeurons] = useState(4);
+  const [hiddenLayers, setHiddenLayers] = useState<number[]>([5]);
+  const [outputNeurons, setOutputNeurons] = useState(3);
   const [weights, setWeights] = useState<number[][][]>([]);
   const [biases, setBiases] = useState<number[][]>([]);
   const [activationFunction, setActivationFunction] = useState("sigmoid");
@@ -103,8 +117,8 @@ const NeuralNetworkVisualizer = React.memo(() => {
   const [displayedConnections, setDisplayedConnections] = useState<Set<string>>(
     new Set()
   );
-  const [isTraining, setIsTraining] = useState(true);
-  const [isTrained, setIsTrained] = useState(true);
+  const [isTraining, setIsTraining] = useState(false);
+  const [isTrained, setIsTrained] = useState(false);
   const [neuronEquations, setNeuronEquations] = useState<Map<string, string>>(
     new Map()
   );
@@ -112,32 +126,36 @@ const NeuralNetworkVisualizer = React.memo(() => {
     new Map()
   );
   const [epochDisplay, setEpochDisplay] = useState(0);
-  const [showWeights, setShowWeights] = useState(true);
+  const [showWeights, setShowWeights] = useState(false);
   const [lineThicknessMode, setLineThicknessMode] = useState<"auto" | "fixed">(
     "auto"
   );
-  const [zoomLevel, setZoomLevel] = useState(0.3); // 30% display scale
+  const [zoomLevel, setZoomLevel] = useState(0.8)
   const [model, setModel] = useState<tf.Sequential | null>(null);
   const [dataset, setDataset] = useState<{
     inputs: number[][];
     outputs: number[][];
-  }>({ inputs: [], outputs: [] });
-  const [featureLabels, setFeatureLabels] = useState<string[]>([]);
+   }>(iris);
+  const [runNumber, setRunNumber] = useState(0);
+  const [featureLabels, setFeatureLabels] = useState(["Sepal length", "Sepal width", "Petal length", "Petal width"]);
   const [debugWeights, setDebugWeights] = useState<string>("");
   const [trainingPhase, setTrainingPhase] = useState<string>("");
   const [displayedWeights, setDisplayedWeights] = useState<Map<string, number>>(
     new Map()
   );
   const [animationSpeed, setAnimationSpeed] = useState(1);
-  const [isPaused, setIsPaused] = useState(true);
+  const [isPaused, setIsPaused] = useState(false);
   const [learningRate, setLearningRate] = useState(0.1);
-  const [epochs, setEpochs] = useState(1);
+  const [epochs, setEpochs] = useState(5);
   const [inputMin, setInputMin] = useState<number[]>([]);
   const [inputMax, setInputMax] = useState<number[]>([]);
   const [outputMin, setOutputMin] = useState<number[]>([]);
   const [outputMax, setOutputMax] = useState<number[]>([]);
-  const graphPanelRef = useRef<HTMLDivElement>(null);
-  const toolSectionRef = useRef<HTMLDivElement>(null);
+  const [playbackPhase, setPlaybackPhase] = useState<PlaybackPhase>("idle");
+  const [weightSnapshot, setWeightSnapshot] = useState<WeightSnapshot | null>(null);
+  const [trainingError, setTrainingError] = useState("");
+  const [isDatasetLoading, setIsDatasetLoading] = useState(false);
+  const [isPredicting, setIsPredicting] = useState(false);
   const trainingInitiated = useRef(false);
   const stopTrainingRef = useRef(false);
   const cancelAnimationRef = useRef(false);
@@ -286,20 +304,13 @@ const NeuralNetworkVisualizer = React.memo(() => {
         return z;
     }
   };
-  const computeActivations = async (model: tf.Sequential, inputs: number[]) => {
+  const computeActivations = (inputs: number[], parsedWeights: number[][][], parsedBiases: number[][]) => {
     const layerSizes = [inputNeurons, ...hiddenLayers, outputNeurons];
     const activations: number[][] = [inputs];
     const neuronValuesMap = new Map<string, number>();
     inputs.forEach((value, idx) => {
       neuronValuesMap.set(`0-${idx}`, value);
     });
-    const modelWeights = model.getWeights();
-    const parsedWeights = (await Promise.all(
-      modelWeights.filter((_, i) => i % 2 === 0).map((w) => w.array())
-    )) as number[][][];
-    const parsedBiases = (await Promise.all(
-      modelWeights.filter((_, i) => i % 2 !== 0).map((b) => b.array())
-    )) as number[][];
     for (let layerIdx = 0; layerIdx < layerSizes.length - 1; layerIdx++) {
       const layerWeights = parsedWeights[layerIdx] as number[][];
       const layerBiases = parsedBiases[layerIdx] as number[];
@@ -428,7 +439,7 @@ const NeuralNetworkVisualizer = React.memo(() => {
     model.add(
       tf.layers.dense({ units: outputNeurons, activation: outputActivation })
     );
-    const optimizer = tf.train.adam(Math.max(learningRate, 0.001));
+    const optimizer = tf.train.adam(learningRate);
     const lossFunction =
       problemType === "Regression"
         ? "meanSquaredError"
@@ -438,6 +449,9 @@ const NeuralNetworkVisualizer = React.memo(() => {
     const metrics = problemType === "Regression" ? [] : ["accuracy"];
     model.compile({ optimizer, loss: lossFunction, metrics });
     setModel(model);
+    setLoss(null);
+    setWeightSnapshot(null);
+    setOutputs([]);
     setLossHistory([]);
     setEpochDisplay(0);
     const validationSplit = dataset.inputs.length >= 10 ? 0.2 : 0;
@@ -446,135 +460,131 @@ const NeuralNetworkVisualizer = React.memo(() => {
         "Dataset too small for validation split. No validation metrics will be available."
       );
     }
-    let prevLoss = Infinity;
-    const patience = 5;
-    let wait = 0;
-    for (let epoch = 1; epoch <= numEpochs; epoch++) {
-      if (stopTrainingRef.current) {
-        console.log("Training stopped by user.");
-        break;
-      }
-      const preTrainWeights = (await Promise.all(
-        model
-          .getWeights()
-          .filter((_, i) => i % 2 === 0)
-          .map((w) => w.array())
-      )) as number[][][];
-      const preTrainBiases = (await Promise.all(
-        model
-          .getWeights()
-          .filter((_, i) => i % 2 !== 0)
-          .map((b) => b.array())
-      )) as number[][];
-      const history = await model.fit(xs, ys, {
-        epochs: 1,
-        validationSplit,
-        verbose: 0,
-        batchSize: 32,
-        shuffle: true,
-      });
-      const lossValue =
-        typeof history.history.loss?.[0] === "number"
-          ? history.history.loss[0]
-          : (history.history.loss?.[0] as any)?.dataSync?.()?.[0] ?? 0;
-      console.log(`Epoch ${epoch} loss: ${lossValue.toFixed(4)}`);
-      const valLossRaw = history.history.val_loss?.[0] ?? undefined;
-      const valLoss =
-        typeof valLossRaw === "number"
-          ? valLossRaw
-          : (valLossRaw as any)?.dataSync?.()?.[0] ?? undefined;
-      let metricValue: number = 0;
-      let valMetric: number | undefined = undefined;
-      if (problemType === "Regression") {
-        metricValue = Math.sqrt(lossValue);
-        if (valLoss !== undefined) {
-          valMetric = Math.sqrt(valLoss);
-        }
-      } else {
-        const allKeys = Object.keys(history.history);
-        const metricKeys = allKeys.filter(
-          (k) => k !== "loss" && !k.startsWith("val_")
-        );
-        const metricKey = metricKeys.length > 0 ? metricKeys[0] : "acc";
-        metricValue = (history.history[metricKey]?.[0] as number) ?? 0;
-        const valMetricKeys = allKeys.filter(
-          (k) => k.startsWith("val_") && k !== "val_loss"
-        );
-        const valMetricKey =
-          valMetricKeys.length > 0 ? valMetricKeys[0] : "val_acc";
-        valMetric = (history.history[valMetricKey]?.[0] as number) ?? undefined;
-      }
-      setLoss(lossValue.toFixed(4));
-      setLossHistory((prev) => [
-        ...prev,
-        {
-          loss: lossValue,
-          metric: metricValue,
-          val_loss: valLoss,
-          val_metric: valMetric,
-        },
-      ]);
-      setEpochDisplay(epoch);
-      const postTrainWeights = (await Promise.all(
-        model
-          .getWeights()
-          .filter((_, i) => i % 2 === 0)
-          .map((w) => w.array())
-      )) as number[][][];
-      const postTrainBiases = (await Promise.all(
-        model
-          .getWeights()
-          .filter((_, i) => i % 2 !== 0)
-          .map((b) => b.array())
-      )) as number[][];
-
-      let weightDiffSum = 0;
-      preTrainWeights.forEach((layer, layerIdx) => {
-        layer.forEach((row, fromIdx) => {
-          row.forEach((weight, toIdx) => {
-            const postWeight = postTrainWeights[layerIdx][fromIdx][toIdx];
-            weightDiffSum += Math.abs(weight - postWeight);
-          });
-        });
-      });
-      console.log(
-        `Epoch ${epoch} weight change sum: ${weightDiffSum.toFixed(6)}`
-      );
-      const sampleIndex = Math.floor(Math.random() * inputs.length);
-      const sampleInput = inputs[sampleIndex];
-      const { neuronValuesMap } = await computeActivations(model, sampleInput);
-      await playForward({
-        model,
-        neuronValuesMap,
-        parsedWeights: preTrainWeights,
-        parsedBiases: preTrainBiases,
-      });
-      await new Promise((resolve) =>
-        setTimeout(resolve, 300 / animationSpeedRef.current)
-      );
-      await playBackward({
-        model,
-        neuronValuesMap,
-        preTrainWeights: preTrainWeights,
-        preTrainBiases: preTrainBiases,
-        postTrainWeights: postTrainWeights,
-        postTrainBiases: postTrainBiases,
-      });
-      if (valLoss !== undefined && valLoss > prevLoss) {
-        wait++;
-        if (wait >= patience) {
-          console.log("Early stopping triggered.");
+    try {
+      let prevLoss = Infinity;
+      const patience = 5;
+      let wait = 0;
+      for (let epoch = 1; epoch <= numEpochs; epoch++) {
+        if (stopTrainingRef.current) {
+          console.log("Training stopped by user.");
           break;
         }
-      } else {
-        wait = 0;
+        setPlaybackPhase("fit");
+        const preTrainWeights = (await Promise.all(
+          model
+            .getWeights()
+            .filter((_, i) => i % 2 === 0)
+            .map((w) => w.array())
+        )) as number[][][];
+        const preTrainBiases = (await Promise.all(
+          model
+            .getWeights()
+            .filter((_, i) => i % 2 !== 0)
+            .map((b) => b.array())
+        )) as number[][];
+        const history = await model.fit(xs, ys, {
+          epochs: 1,
+          validationSplit,
+          verbose: 0,
+          batchSize: 32,
+          shuffle: true,
+        });
+        const lossValue =
+          typeof history.history.loss?.[0] === "number"
+            ? history.history.loss[0]
+            : (history.history.loss?.[0] as any)?.dataSync?.()?.[0] ?? 0;
+        console.log(`Epoch ${epoch} loss: ${lossValue.toFixed(4)}`);
+        const valLossRaw = history.history.val_loss?.[0] ?? undefined;
+        const valLoss =
+          typeof valLossRaw === "number"
+            ? valLossRaw
+            : (valLossRaw as any)?.dataSync?.()?.[0] ?? undefined;
+        let metricValue: number = 0;
+        let valMetric: number | undefined = undefined;
+        if (problemType === "Regression") {
+          metricValue = Math.sqrt(lossValue);
+          if (valLoss !== undefined) {
+            valMetric = Math.sqrt(valLoss);
+          }
+        } else {
+          const allKeys = Object.keys(history.history);
+          const metricKeys = allKeys.filter(
+            (k) => k !== "loss" && !k.startsWith("val_")
+          );
+          const metricKey = metricKeys.length > 0 ? metricKeys[0] : "acc";
+          metricValue = (history.history[metricKey]?.[0] as number) ?? 0;
+          const valMetricKeys = allKeys.filter(
+            (k) => k.startsWith("val_") && k !== "val_loss"
+          );
+          const valMetricKey =
+            valMetricKeys.length > 0 ? valMetricKeys[0] : "val_acc";
+          valMetric = (history.history[valMetricKey]?.[0] as number) ?? undefined;
+        }
+        setLoss(lossValue.toFixed(4));
+        setLossHistory((prev) => [
+          ...prev,
+          {
+            loss: lossValue,
+            metric: metricValue,
+            val_loss: valLoss,
+            val_metric: valMetric,
+          },
+        ]);
+        setEpochDisplay(epoch);
+        const postTrainWeights = (await Promise.all(
+          model
+            .getWeights()
+            .filter((_, i) => i % 2 === 0)
+            .map((w) => w.array())
+        )) as number[][][];
+        const postTrainBiases = (await Promise.all(
+          model
+            .getWeights()
+            .filter((_, i) => i % 2 !== 0)
+            .map((b) => b.array())
+        )) as number[][];
+
+        if (stopTrainingRef.current) break;
+        setWeightSnapshot({ epoch, before: preTrainWeights, after: postTrainWeights, revealedFrom: preTrainWeights.length });
+        const sampleIndex = Math.floor(Math.random() * inputs.length);
+        const sampleInput = inputs[sampleIndex];
+        const { neuronValuesMap } = computeActivations(sampleInput, preTrainWeights, preTrainBiases);
+        setPlaybackPhase("forward");
+        await playForward({
+          model,
+          neuronValuesMap,
+          parsedWeights: preTrainWeights,
+          parsedBiases: preTrainBiases,
+        });
+        await new Promise((resolve) =>
+          setTimeout(resolve, 300 / animationSpeedRef.current)
+        );
+        if (stopTrainingRef.current) break;
+        setPlaybackPhase("backward");
+        await playBackward({
+          model,
+          neuronValuesMap,
+          preTrainWeights: preTrainWeights,
+          preTrainBiases: preTrainBiases,
+          postTrainWeights: postTrainWeights,
+          postTrainBiases: postTrainBiases,
+        });
+        if (valLoss !== undefined && valLoss > prevLoss) {
+          wait++;
+          if (wait >= patience) {
+            console.log("Early stopping triggered.");
+            break;
+          }
+        } else {
+          wait = 0;
+        }
+        prevLoss = valLoss ?? lossValue;
       }
-      prevLoss = valLoss ?? lossValue;
+      setPlaybackPhase(stopTrainingRef.current ? "stopped" : "complete");
+    } finally {
+      xs.dispose();
+      ys.dispose();
     }
-    xs.dispose();
-    ys.dispose();
-    setIsTraining(false);
-    setIsPaused(false);
   };
   const playForward = async (epochLog: {
     model: tf.Sequential;
@@ -656,8 +666,10 @@ const NeuralNetworkVisualizer = React.memo(() => {
           pauseResolveRef.current = null;
         }
         await new Promise((resolve) =>
-          setTimeout(resolve, 16 / animationSpeedRef.current)
+          setTimeout(resolve, 16)
         );
+        if (cancelAnimationRef.current) return;
+        if (isPausedRef.current) continue;
         progress += 0.025 * animationSpeedRef.current;
         const updatedPulses = pulses.map((p) => ({
           ...p,
@@ -712,21 +724,22 @@ const NeuralNetworkVisualizer = React.memo(() => {
     const {
       neuronValuesMap: valueMap,
       preTrainWeights,
+      preTrainBiases,
       postTrainWeights,
       postTrainBiases,
     } = epochLog;
     const positions = getNeuronPositions();
-    const gradientMap = new Map<string, number>();
     const equationMap = new Map<string, string>();
     const layerSizes = [inputNeurons, ...hiddenLayers, outputNeurons];
     const newDisplayedConnections = new Set<string>();
     const newDisplayedWeights = new Map<string, number>();
-    let currentWeights: number[][][] = JSON.parse(
-      JSON.stringify(preTrainWeights as number[][][])
+    const currentWeights = preTrainWeights.map((layer, layerIndex) =>
+      layer.map((row, from) => row.map((weight, to) => {
+        newDisplayedWeights.set(`${layerIndex}-${from}-${to}`, weight);
+        return weight;
+      }))
     );
-    let currentBiases: number[][] = JSON.parse(
-      JSON.stringify(postTrainBiases as number[][])
-    );
+    const currentBiases = preTrainBiases.map((layer) => [...layer]);
     const layers = postTrainWeights.map((layerWeights, layerIdx) => {
       const steps = (layerWeights as number[][]).flatMap(
         (neuronWeights, fromIdx) =>
@@ -789,8 +802,10 @@ const NeuralNetworkVisualizer = React.memo(() => {
           pauseResolveRef.current = null;
         }
         await new Promise((resolve) =>
-          setTimeout(resolve, 16 / animationSpeedRef.current)
+          setTimeout(resolve, 16)
         );
+        if (cancelAnimationRef.current) return;
+        if (isPausedRef.current) continue;
         progress += 0.025 * animationSpeedRef.current;
         const updatedPulses = pulses.map((p) => ({
           ...p,
@@ -801,19 +816,11 @@ const NeuralNetworkVisualizer = React.memo(() => {
         setDisplayedConnections(new Set(newDisplayedConnections));
         if (progress >= 1) {
           for (const step of layer.steps) {
-            const prevWeight =
-              currentWeights[layer.from][step.fromIdx][step.toIdx];
             currentWeights[layer.from][step.fromIdx][step.toIdx] = step.weight;
             currentBiases[layer.to - 1][step.toIdx] = step.bias;
             newDisplayedWeights.set(
               `${layer.from}-${step.fromIdx}-${step.toIdx}`,
               step.weight
-            );
-            const gradientKey = `${layer.from}-${step.fromIdx}`;
-            const prevGradient = gradientMap.get(gradientKey) || 0;
-            gradientMap.set(
-              gradientKey,
-              prevGradient + Math.abs(step.weight - prevWeight)
             );
             const equationKey = `${layer.to}-${step.toIdx}`;
             const weightsToNeuron = currentWeights[layer.from].map(
@@ -829,6 +836,7 @@ const NeuralNetworkVisualizer = React.memo(() => {
             const equation = `z = ${terms} + ${bias.toFixed(2)}`;
             equationMap.set(equationKey, equation);
           }
+          setWeightSnapshot((snapshot) => snapshot && { ...snapshot, revealedFrom: layer.from });
           setWeights([...currentWeights]);
           setBiases([...currentBiases]);
           setDisplayedWeights(new Map(newDisplayedWeights));
@@ -862,16 +870,18 @@ const NeuralNetworkVisualizer = React.memo(() => {
     setCurrentInputs(normalizedInputs.map((val) => parseFloat(val.toFixed(3))));
     const xs = tf.tensor2d([normalizedInputs]);
     const pred = model.predict(xs) as tf.Tensor;
-    let predArray = (await pred.array()) as number[][];
+    let predArray: number[][];
+    try {
+      predArray = (await pred.array()) as number[][];
+    } finally {
+      pred.dispose();
+      xs.dispose();
+    }
     if (problemType === "Regression") {
       predArray = denormalize(predArray, outputMin, outputMax);
     }
-    setOutputs(
-      predArray.flatMap((v: any) =>
-        v.map((val: number) => parseFloat(val.toFixed(3)))
-      )
-    );
-    xs.dispose();
+    const prediction = predArray[0];
+    setOutputs(prediction.map((value) => Number(value.toFixed(3))));
     const modelWeights = model.getWeights();
     const parsedWeights = (await Promise.all(
       modelWeights.filter((_, i) => i % 2 === 0).map((w) => w.array())
@@ -891,12 +901,10 @@ const NeuralNetworkVisualizer = React.memo(() => {
     });
     cancelAnimationRef.current = false;
     setDisplayedWeights(newDisplayedWeights);
-    const { neuronValuesMap } = await computeActivations(
-      model,
-      normalizedInputs
-    );
+    const { neuronValuesMap } = computeActivations(normalizedInputs, parsedWeights, parsedBiases);
     await playForward({ model, neuronValuesMap, parsedWeights, parsedBiases });
     setTrainingPhase("");
+    return prediction;
   };
   const onDatasetUpload = (data: {
     inputs: number[][];
@@ -931,6 +939,11 @@ const NeuralNetworkVisualizer = React.memo(() => {
       );
       setBiases(initializeZeroBiases(hiddenLayers, newOutputNeurons));
       setLossHistory([]);
+      setLoss(null);
+      setEpochDisplay(0);
+      setWeightSnapshot(null);
+      setPlaybackPhase("idle");
+      setTrainingError("");
       setNeuronEquations(new Map());
       setNeuronValues(new Map());
       setOutputs([]);
@@ -958,7 +971,11 @@ const NeuralNetworkVisualizer = React.memo(() => {
       setBiases(initializeZeroBiases([2], 1));
       setFeatureLabels([]);
     }
-  }, [dataset, hiddenLayers, inputNeurons, outputNeurons]);
+  }, [dataset, hiddenLayers, inputNeurons, outputNeurons, problemType, activationFunction]);
+  useEffect(() => () => {
+    model?.dispose();
+  }, [model]);
+
   const handlePlay = async (epochs: number) => {
     console.log("handlePlay called with epochs:", epochs);
     console.log("Current dataset:", dataset);
@@ -971,8 +988,18 @@ const NeuralNetworkVisualizer = React.memo(() => {
         pauseResolveRef.current = null;
       }
     } else {
-      await trainModel(epochs);
-      console.log("handlePlay completed");
+      setTrainingError("");
+      setRunNumber((previous) => previous + 1);
+      try {
+        await trainModel(epochs);
+      } catch (error) {
+        setTrainingError(error instanceof Error ? error.message : String(error));
+        setIsTrained(false);
+        setPlaybackPhase("idle");
+      } finally {
+        setIsTraining(false);
+        setIsPaused(false);
+      }
     }
   };
   const handlePause = () => {
@@ -996,235 +1023,92 @@ const NeuralNetworkVisualizer = React.memo(() => {
     setTrainingPhase("");
     console.log("Stop training triggered, clearing visualizations");
   };
+
+  const handlePredict = async (inputs: number[]) => {
+    setIsPredicting(true);
+    setTrainingError("");
+    try {
+      return await predict(inputs);
+    } catch (error) {
+      setTrainingError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsPredicting(false);
+    }
+  };
+
+  const exportMetrics = () => {
+    const metric = problemType === "Regression" ? "normalized_rmse" : "accuracy";
+    const rows = lossHistory.map((entry, index) =>
+      [index + 1, entry.loss, entry.metric, entry.val_loss, entry.val_metric].join(",")
+    );
+    const csv = [`epoch,training_loss,training_${metric},validation_loss,validation_${metric}`, ...rows].join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "neuroviz-training.csv";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const busy = isTraining || isPredicting || isDatasetLoading;
+  const [phaseTitle, phaseDescription] = playbackMessages[playbackPhase];
+  const status = isPredicting ? "Predicting" : isTraining ? (isPaused ? "Paused" : "Training") : lossHistory.length > 0 ? "Run ended" : "Ready";
+  const architecture = [inputNeurons, ...hiddenLayers, outputNeurons];
+  const parameters = architecture.slice(1).reduce(
+    (count, units, index) => count + (architecture[index] + 1) * units,
+    0
+  );
+
   return (
-    <div
-      style={{
-        fontFamily:
-          "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
-        minHeight: "100vh",
-        display: "flex",
-        flexDirection: "column",
-      }}
-    >
-      <section
-        className="landing-hero"
-        aria-label="Introduction"
-        style={{
-          flexShrink: 0,
-          padding: "clamp(48px, 10vw, 88px) clamp(24px, 5vw, 48px)",
-          backgroundColor: "#f6f8fa",
-          borderBottom: "1px solid #e8eaed",
-        }}
-      >
-        <div
-          style={{
-            maxWidth: "960px",
-            margin: "0 auto",
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-            gap: "clamp(24px, 4vw, 48px)",
-            alignItems: "center",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "flex-start",
-              alignItems: "flex-start",
-            }}
-          >
-            <p
-              style={{
-                margin: 0,
-                fontSize: "clamp(2rem, 5vw, 2.75rem)",
-                fontWeight: 600,
-                letterSpacing: "-0.04em",
-                lineHeight: 1.1,
-                display: "inline-block",
-                backgroundImage:
-                  "linear-gradient(100deg, #1a5f6d 0%, #1a5f6d 32%, #7c3aed 58%, #22d3ee 100%)",
-                WebkitBackgroundClip: "text",
-                backgroundClip: "text",
-                color: "transparent",
-                WebkitTextFillColor: "transparent",
-              }}
-            >
-              NeuroViz
-            </p>
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <h1
-              style={{
-                margin: "0 0 20px",
-                fontSize: "clamp(1.5rem, 3.5vw, 1.875rem)",
-                fontWeight: 500,
-                letterSpacing: "-0.02em",
-                lineHeight: 1.35,
-                color: "#1f2937",
-              }}
-            >
-              Illustrating the thinking process of a neural network
-            </h1>
-            <p
-              style={{
-                margin: "0 0 24px",
-                fontSize: "15px",
-                lineHeight: 1.65,
-                color: "#4b5563",
-                fontWeight: 400,
-              }}
-            >
-              An interactive, browser-based tool for visualizing neural network
-              architectures, training dynamics, and learned representations. Built
-              with React and TensorFlow.js.
-            </p>
-            <p
-              style={{
-                margin: "0 0 28px",
-                fontSize: "15px",
-                lineHeight: 1.7,
-                color: "#374151",
-                fontWeight: 400,
-              }}
-            >
-              NeuroViz lets you design neural network architectures, train them on
-              sample datasets in real time, and inspect what’s happening at
-              every layer — activations, weights, gradients — all running locally
-              in your browser. No installation required.
-            </p>
-            <button
-              type="button"
-              className="landing-hero-button"
-              onClick={() =>
-                toolSectionRef.current?.scrollIntoView({
-                  behavior: "smooth",
-                  block: "start",
-                })
-              }
-            >
-              Start Exploring
-            </button>
-          </div>
+    <>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <a className="brand" href="#workspace"><span className="brand-icon" aria-hidden="true"><i /><i /><i /><i /></span>NeuroViz</a>
+          <nav className="topbar-links" aria-label="Workspace">
+            <a className="guide-link" href="#weight-title">Weight changes</a>
+            <a className="guide-link" href="#reading-the-graph" onClick={() => {
+              const guide = document.querySelector<HTMLDetailsElement>("#reading-the-graph");
+              if (guide) guide.open = true;
+            }}>Graph guide</a>
+          </nav>
         </div>
-      </section>
-      <div
-        ref={toolSectionRef}
-        id="neuroviz-tool"
-        style={{
-          flex: 1,
-          padding: "20px",
-          backgroundColor: "#ffffff",
-          fontFamily:
-            "'Roboto', 'Helvetica Neue', Arial, sans-serif",
-        }}
-      >
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "20px", marginBottom: "20px" }}>
-        {/* Left: Dataset Selector */}
-        <div className="panel" style={{ padding: "20px", border: "1px solid #e0e0e0", borderRadius: "8px", backgroundColor: "#fafafa", fontFamily: "'Roboto', 'Helvetica Neue', Arial, sans-serif", boxShadow: "0 1px 3px rgba(0,0,0,0.1)", display: "flex", flexDirection: "column", gap: "20px" }}>
-          <DatasetSelector
-            onDatasetLoad={onDatasetUpload}
-            onInputNeuronsChange={setInputNeurons}
-            onOutputNeuronsChange={setOutputNeurons}
-            onProblemTypeChange={setProblemType}
-            problemType={problemType}
-          />
-          
-          {/* Information Panel */}
-          {dataset.inputs.length > 0 && (
-            <div style={{ padding: "15px", backgroundColor: "#ffffff", border: "1px solid #e0e0e0", borderRadius: "8px" }}>
-              <h3 style={{ margin: "0 0 15px 0", color: "#212121", fontWeight: "500", fontSize: "16px", letterSpacing: "-0.02em" }}>Network Information</h3>
-              
-              <div style={{ display: "flex", flexDirection: "column", gap: "12px", fontSize: "13px" }}>
-                {/* Dataset Info */}
-                <div>
-                  <div style={{ fontWeight: "600", color: "#424242", marginBottom: "4px" }}>Dataset</div>
-                  <div style={{ color: "#666", paddingLeft: "8px" }}>
-                    <div>Samples: {dataset.inputs.length}</div>
-                    <div>Features: {inputNeurons}</div>
-                    <div>Type: {problemType}</div>
-                  </div>
-                </div>
-                
-                {/* Network Architecture */}
-                <div>
-                  <div style={{ fontWeight: "600", color: "#424242", marginBottom: "4px" }}>Architecture</div>
-                  <div style={{ color: "#666", paddingLeft: "8px" }}>
-                    <div>Input: {inputNeurons}</div>
-                    <div>Hidden: [{hiddenLayers.join(", ")}]</div>
-                    <div>Output: {outputNeurons}</div>
-                    <div>Activation: {activationFunction}</div>
-                  </div>
-                </div>
-                
-                {/* Training Status */}
-                <div>
-                  <div style={{ fontWeight: "600", color: "#424242", marginBottom: "4px" }}>Training Status</div>
-                  <div style={{ color: "#666", paddingLeft: "8px" }}>
-                    <div>Status: {isTraining ? (isPaused ? "Paused" : "Training") : isTrained ? "Trained" : "Not Started"}</div>
-                    <div>Epoch: {epochDisplay} / {epochs}</div>
-                    {loss && <div>Current Loss: {loss}</div>}
-                    {lossHistory.length > 0 && (
-                      <div>Best Loss: {Math.min(...lossHistory.map(h => h.loss)).toFixed(4)}</div>
-                    )}
-                    {lossHistory.length > 0 && problemType === "Classification" && (
-                      <div>Best Accuracy: {(Math.max(...lossHistory.map(h => h.metric)) * 100).toFixed(2)}%</div>
-                    )}
-                  </div>
-                </div>
-                
-                {/* Hyperparameters */}
-                <div>
-                  <div style={{ fontWeight: "600", color: "#424242", marginBottom: "4px" }}>Hyperparameters</div>
-                  <div style={{ color: "#666", paddingLeft: "8px" }}>
-                    <div>Learning Rate: {learningRate}</div>
-                    <div>Animation Speed: {animationSpeed}x</div>
-                  </div>
-                </div>
-                
-                {/* Model Stats */}
-                {weights.length > 0 && (
-                  <div>
-                    <div style={{ fontWeight: "600", color: "#424242", marginBottom: "4px" }}>Model Statistics</div>
-                    <div style={{ color: "#666", paddingLeft: "8px" }}>
-                      {(() => {
-                        let totalParams = 0;
-                        weights.forEach((layer, i) => {
-                          layer.forEach(neuronWeights => {
-                            totalParams += neuronWeights.length;
-                          });
-                          if (biases[i]) {
-                            totalParams += biases[i].length;
-                          }
-                        });
-                        return <div>Total Parameters: {totalParams}</div>;
-                      })()}
-                      <div>Layers: {weights.length}</div>
-                    </div>
-                  </div>
-                )}
+      </header>
+      <main id="workspace" className="workspace">
+        <header className="workspace-heading">
+          <h1>See how a neural network learns</h1>
+          <p>Follow a sample through the forward pass, then see when each layer’s updated weights are revealed.</p>
+        </header>
+        <div className="lab-layout">
+          <aside className="settings" aria-label="Experiment settings">
+            <section className="card run-card" aria-label="Training controls">
+              <div className="card-heading"><h2>Training run</h2><span className="status" role="status">{status}</span></div>
+              <div className="run-progress"><span>Epoch {epochDisplay} / {epochs}</span><span>{loss ? `Loss ${loss}` : "Awaiting training"}</span></div>
+              <progress aria-label="Completed epochs" value={epochDisplay} max={epochs} />
+              <div className="run-actions">
+                <button className="primary" type="button" onClick={() => isTraining && !isPaused ? handlePause() : void handlePlay(epochs)} disabled={isPredicting || isDatasetLoading}>
+                  {isTraining ? (isPaused ? "Resume" : "Pause") : "Start training"}
+                </button>
+                <button type="button" onClick={handleStop} disabled={!isTraining}>Stop</button>
               </div>
-            </div>
-          )}
-        </div>
-        
-        {/* Right: Network options + training controls */}
-        <div
-          className="panel"
-          style={{
-            padding: "20px",
-            border: "1px solid #e0e0e0",
-            borderRadius: "8px",
-            backgroundColor: "#fafafa",
-            fontFamily: "'Roboto', 'Helvetica Neue', Arial, sans-serif",
-            boxShadow: "0 1px 3px rgba(0,0,0,0.1)",
-            display: "flex",
-            flexDirection: "column",
-            gap: "0",
-          }}
-        >
-          {dataset.inputs.length > 0 && (
-            <>
-              <NetworkControls
+              {trainingError && <p className="error" role="alert">{trainingError}</p>}
+            </section>
+            <details className="card settings-group" open>
+              <summary>Dataset <span>{dataset.inputs.length} rows</span></summary>
+              <fieldset disabled={busy}>
+                <DatasetSelector
+                  onDatasetLoad={onDatasetUpload}
+                  onLoadingChange={setIsDatasetLoading}
+                  onInputNeuronsChange={setInputNeurons}
+                  onOutputNeuronsChange={setOutputNeurons}
+                  onProblemTypeChange={setProblemType}
+                  problemType={problemType}
+                />
+              </fieldset>
+            </details>
+            <details className="card settings-group" open>
+              <summary>Network settings</summary>
+              <div className="settings-body">
+                <NetworkControls
                 hiddenLayers={hiddenLayers}
                 setHiddenLayers={setHiddenLayers}
                 inputNeurons={inputNeurons}
@@ -1237,7 +1121,9 @@ const NeuralNetworkVisualizer = React.memo(() => {
                 setProblemType={setProblemType}
                 showWeights={showWeights}
                 setShowWeights={setShowWeights}
-                onPredict={predict}
+                onPredict={handlePredict}
+                isBusy={busy}
+                canPredict={isTrained && lossHistory.length > 0}
                 lineThicknessMode={lineThicknessMode}
                 setLineThicknessMode={setLineThicknessMode}
                 zoomLevel={zoomLevel}
@@ -1250,134 +1136,22 @@ const NeuralNetworkVisualizer = React.memo(() => {
                 epochs={epochs}
                 setEpochs={setEpochs}
               />
-              <div
-                style={{
-                  marginTop: "20px",
-                  paddingTop: "16px",
-                  borderTop: "1px solid #e8eaed",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "10px",
-                  width: "100%",
-                }}
-              >
-                <div
-                  style={{
-                    fontSize: "12px",
-                    fontWeight: "600",
-                    color: "#757575",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.06em",
-                  }}
-                >
-                  Run training
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    gap: "8px",
-                    alignItems: "center",
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isTraining && !isPaused) {
-                        handlePause();
-                      } else {
-                        handlePlay(epochs);
-                      }
-                    }}
-                    disabled={dataset.inputs.length === 0}
-                    style={{
-                      width: "auto",
-                      marginBottom: 0,
-                      padding: "8px 16px",
-                      backgroundColor:
-                        isTraining && !isPaused ? "#f57c00" : "#1976d2",
-                      color: "white",
-                      border: "none",
-                      borderRadius: "4px",
-                      cursor:
-                        dataset.inputs.length > 0 ? "pointer" : "not-allowed",
-                      fontSize: "14px",
-                      fontWeight: "500",
-                      opacity: dataset.inputs.length > 0 ? 1 : 0.5,
-                    }}
-                  >
-                    {isTraining && !isPaused ? "Pause" : "Play"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    disabled={!isTraining}
-                    style={{
-                      width: "auto",
-                      marginBottom: 0,
-                      padding: "8px 16px",
-                      backgroundColor: "#d32f2f",
-                      color: "white",
-                      border: "none",
-                      borderRadius: "4px",
-                      cursor: isTraining ? "pointer" : "not-allowed",
-                      fontSize: "14px",
-                      fontWeight: "500",
-                      opacity: isTraining ? 1 : 0.5,
-                    }}
-                  >
-                    Stop
-                  </button>
-                </div>
-                {loss && (
-                  <p
-                    style={{
-                      margin: "4px 0 0",
-                      color: "#2e7d32",
-                      fontSize: "14px",
-                      fontWeight: "500",
-                    }}
-                  >
-                    Loss: {loss}
-                  </p>
-                )}
-                {outputs.length > 0 && (
-                  <p
-                    style={{
-                      margin: 0,
-                      color: "#2e7d32",
-                      fontSize: "14px",
-                      fontWeight: "500",
-                    }}
-                  >
-                    Predictions: {outputs.join(", ")}
-                  </p>
-                )}
+                {outputs.length > 0 && <p aria-live="polite">Prediction values · {outputs.join(", ")}</p>}
               </div>
-            </>
-          )}
-        </div>
-      </div>
-      <div style={{ display: "flex", flexDirection: "row", gap: "20px", alignItems: "flex-start" }}>
-          <div
-            className="graph-panel"
-            ref={graphPanelRef}
-            style={{
-              position: "relative",
-              overflow: "visible",
-              flex: "1 1 70%",
-              backgroundColor: "#ffffff",
-              border: "1px solid #e0e0e0",
-              borderRadius: "8px",
-              display: "flex",
-              justifyContent: "center",
-              alignItems: "center",
-              padding: "0", // No padding
-            }}
-          >
-            {inputNeurons > 0 && outputNeurons > 0 ? (
-              <NetworkGraph
+            </details>
+          </aside>
+          <div className="visualizations">
+            <section className="card network-card" aria-labelledby="network-title">
+              <div className="card-heading network-heading">
+                <div><h2 id="network-title">Network architecture</h2><p>{problemType} · {architecture.join(" → ")}</p></div>
+                <div className="parameter-count"><strong>{parameters.toLocaleString()}</strong><span>Parameters</span></div>
+              </div>
+              <div className="playback-caption" data-phase={playbackPhase} role="status">
+                <strong>{isPredicting ? "Prediction" : isPaused ? `Paused · ${phaseTitle}` : phaseTitle}</strong>
+                <p>{isPredicting ? "Green pulses show how your test inputs travel through the trained model." : phaseDescription}</p>
+              </div>
+              <div className="graph-panel">
+                <NetworkGraph
                 key={`${inputNeurons}-${outputNeurons}`}
                 inputNeurons={inputNeurons}
                 hiddenLayers={hiddenLayers}
@@ -1403,52 +1177,49 @@ const NeuralNetworkVisualizer = React.memo(() => {
                 displayedConnections={displayedConnections}
                 featureLabels={featureLabels}
               />
-            ) : (
-              <div
-                style={{ textAlign: "center", marginTop: "40px", color: "#757575", fontSize: "16px", fontWeight: "400" }}
-              >
-                <p>
-                  No dataset loaded. Showing dummy network. Please load a dataset.
-                </p>
               </div>
-            )}
-            {(debugWeights || trainingPhase) && (
-              <DebugWeightsDisplay
-                debugWeights={debugWeights}
-                trainingPhase={trainingPhase}
-              />
+              <div className="graph-legend">
+                <span><i className="legend-input" />Input</span>
+                <span><i className="legend-hidden" />Hidden</span>
+                <span><i className="legend-output" />Output</span>
+                <span><i className="legend-forward" />Forward pulse</span>
+                <span><i className="legend-backward" />Backward pulse</span>
+              </div>
+              <details className="graph-help" id="reading-the-graph">
+                <summary>How to read the graph</summary>
+                <ol>
+                  <li><strong>Start with Iris.</strong> Each input is a flower measurement. The three outputs represent the three Iris species.</li>
+                  <li><strong>Watch the forward pass.</strong> Green pulses follow a sample through the layers. Hover over a neuron to inspect its weighted sum.</li>
+                  <li><strong>Watch weights update.</strong> Red pulses travel backward as the visualization reveals the weight changes made during the epoch. Pause and use Weight changes to compare the two values.</li>
+                  <li><strong>Compare runs.</strong> Export the metrics, change the learning rate or hidden layers, and train again.</li>
+                </ol>
+              </details>
+            </section>
+            <section className="card metrics-card weight-card" aria-labelledby="weight-title">
+              <div className="card-heading">
+                <div><h2 id="weight-title">Weight changes</h2><p>See the same connections before and after training on an epoch. Change is the after value minus the before value.</p></div>
+              </div>
+              <WeightChanges key={`${runNumber}-${architecture.join("-")}`} snapshot={weightSnapshot} />
+            </section>
+            <section className="card metrics-card" aria-labelledby="metrics-title">
+              <div className="card-heading">
+                <div><h2 id="metrics-title">Training metrics</h2><p>{problemType === "Regression" ? "Loss and RMSE on normalized targets" : "Loss and accuracy by epoch"}</p></div>
+                <button type="button" onClick={exportMetrics} disabled={lossHistory.length === 0}>Export CSV</button>
+              </div>
+              {lossHistory.length > 0 ? (
+                <div className="chart"><LossChart lossHistory={lossHistory} problemType={problemType} /></div>
+              ) : <p className="empty-metrics">Start training to see the first epoch here.</p>}
+            </section>
+            {debugWeights && (
+              <details className="card settings-group">
+                <summary>Prediction weights</summary>
+                <div className="settings-body weight-table"><DebugWeightsDisplay debugWeights={debugWeights} trainingPhase={trainingPhase} /></div>
+              </details>
             )}
           </div>
-          
-          {/* Loss Chart beside the network */}
-          {dataset.inputs.length > 0 && lossHistory.length > 0 && (
-            <div style={{
-              backgroundColor: "#ffffff",
-              border: "1px solid #e0e0e0",
-              borderRadius: "8px",
-              padding: "15px",
-              height: "500px",
-              width: "400px",
-              flex: "0 0 400px",
-              display: "flex",
-              flexDirection: "column"
-            }}>
-              <h3 style={{ 
-                margin: "0 0 10px 0", 
-                color: "#212121", 
-                fontWeight: "500", 
-                fontSize: "14px" 
-              }}>
-                Training Progress
-              </h3>
-              <div style={{ flex: "1", minHeight: 0 }}>
-                <LossChart lossHistory={lossHistory} problemType={problemType} />
-              </div>
-            </div>
-          )}
-      </div>
-      </div>
-    </div>
+        </div>
+      </main>
+    </>
   );
 });
 export default NeuralNetworkVisualizer;
